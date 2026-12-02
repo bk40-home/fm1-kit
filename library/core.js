@@ -11,13 +11,18 @@
  * 0.3.1 (17 Nov 2026, M-Vsynth2 issue #2): Connect finds the device by asking each live port who it is (the FM-1's USB
  *   name is "Felucca"), pairs each input with its own output, says when Windows has the port held elsewhere, closes the
  *   ports on Disconnect, and lets go when the device goes away. Rename in place (issue #4): double-click a patch's
- *   name in a grid, or F2. */
+ *   name in a grid, or F2.
+ * 0.4.0 (Kris 2 Dec 2026, JT-8000 juce-ui/library-ui-proposal-2026-12-02.md, U2a): one part of a patch made of parts
+ *   moves on its own: hover a slot for its parts (each draggable), the PARTS strip between the banks (SOURCE and
+ *   TARGET, a tile per part, drag tile onto tile or the arrow buttons), a part dropped on another slot of the same
+ *   bank swaps with that slot's part (Alt copies); each slot's edge shows its key mode. FK.planPart (model.js). */
 (function (G) {
   "use strict";
   const FK = G.FK;
   const A = FK.adapter;
   const $ = (s, r) => (r || document).querySelector(s);
   const SIZE = A.bankSize;
+  const L = A.layers || null;        /* (0.4.0) a patch made of parts: the popover, the PARTS strip, the mode edge */
 
   /* ---- state */
   const S = {
@@ -35,7 +40,9 @@
     focus: {src: 0, dev: 0}, lastPane: "src",
     query: FK.parseQuery(""), catChip: "",
     emptyOnly: false, details: false, busy: false,
-    drag: null, hoverTimer: 0,
+    drag: null, hoverTimer: 0,     /* drag: {pane, bank, idx, slots, srcId, part?}: part (0.4.0) = one part of idx[0] */
+    pt: {src: null, dst: null},     /* (0.4.0) the PARTS strip: SOURCE {ref, p, where}, TARGET {dev, s} */
+    pop: null,                       /* (0.4.0) the slot whose parts the popover shows: {pane, i} */
     ver: 0,                          /* bumped on every change to sources or the device's banks */
     menu: {open: false, filter: "", active: 0, confirm: ""},
   };
@@ -101,7 +108,7 @@
   }
 
   /* ---- messages */
-  function say(text, kind) { const s = $("#status"); s.textContent = text; s.dataset.kind = kind || ""; }
+  function say(text, kind) { const s = $("#status"); s.textContent = text; s.title = text; s.dataset.kind = kind || ""; }
   function progress(done, total, text) {
     const p = $("#progress");
     p.hidden = !total;
@@ -279,7 +286,7 @@
     for (const p of slots) if (p) w = Math.max(w, measure.measureText(A.nameOf(p)).width);
     measure.font = "11px " + (cs.fontFamily || "system-ui");
     const numW = measure.measureText("000").width;
-    const colW = Math.ceil(w + numW) + 20;        /* + padding 8, two gaps 8, the stripe 3 */
+    const colW = Math.ceil(w + numW) + 20 + (L ? 3 : 0);   /* + padding 8, two gaps 8, the stripe 3 (+ the mode edge 3) */
     const gap = 2, width = (grid.clientWidth || 1200) - 4;
     const cols = Math.max(1, Math.min(Math.ceil(slots.length / 4) || 1, Math.floor((width + gap) / (colW + gap))));
     const rows = Math.max(1, Math.ceil(slots.length / cols));
@@ -287,6 +294,7 @@
     grid.style.gridTemplateRows = "repeat(" + rows + ", var(--row-h))";
     grid.dataset.rows = rows;
     grid.dataset.cols = cols;
+    grid.classList.toggle("layered", !!L);
   }
   function fillGrid(grid, slots, o) {
     layout(grid, slots);
@@ -314,6 +322,12 @@
         const where = o.from ? o.from[i] + " · " : "";
         c.title = name + " · " + where + cat + (tagsOf(p).length ? " · " + tagsOf(p).join(", ") : "");
         c.setAttribute("aria-label", num + " " + name + ", " + cat);
+        if (L) {                                  /* (0.4.0) the key mode: the slot's left edge (ui.css .layered) */
+          const m = L.mode(p);
+          c.dataset.mode = m;
+          c.title += " · " + L.modes[m];
+          c.setAttribute("aria-label", c.getAttribute("aria-label") + ", " + L.modes[m]);
+        }
         if (o.dim && !FK.matches(entryOf(p, o.srcName || "", o.bankName || ""), S.query)) c.classList.add("dim");
       }
       if (o.changed && o.changed.has(i)) { c.classList.add("changed"); c.setAttribute("aria-label", c.getAttribute("aria-label") + ", changed, not sent"); }
@@ -382,6 +396,7 @@
     $("#empty-only").checked = S.emptyOnly;
     document.querySelectorAll("#cats button").forEach(b => b.classList.toggle("on", b.dataset.cat === S.catChip));
     if (S.details) rebuildDups();
+    renderParts();
     renderDetails();
   }
 
@@ -495,6 +510,7 @@
     }
     if (pane === "src") S.focus.src = i; else S.focus.dev = i;
     S.lastPane = pane;
+    ptSet(pane, i);
     render();
   }
   function selected(pane) {
@@ -631,6 +647,7 @@
       const c = e.target.closest(".cell");
       if (!c) return;
       const i = +c.dataset.i;
+      popHide(true);
       const idx = S.sel.pane === pane && S.sel.set.has(i) ? [...S.sel.set].sort((a, b) => a - b) : [i];
       const slots = paneSlots(pane);
       S.drag = {pane, bank: pane === "dev" ? S.devTab : null, idx, slots: slots.slice(),
@@ -639,12 +656,32 @@
       e.dataTransfer.setData("text/plain", idx.map(k => slots[k] ? A.nameOf(slots[k]) : "").join("\n"));
     });
     grid.addEventListener("dragend", () => { S.drag = null; markTargets([]); });
+    if (!L) return;
+    /* (0.4.0) hover a slot: its parts in the popover, after a short pause (moving across the grid shows nothing) */
+    grid.addEventListener("mouseover", e => {
+      const c = e.target.closest(".cell");
+      if (!c || c.classList.contains("empty") || S.drag || grid.querySelector(".nm-edit")) return;
+      const i = +c.dataset.i;
+      clearTimeout(popT);
+      if (S.pop && S.pop.pane === pane && S.pop.i === i && !$("#part-pop").hidden) return;
+      popT = setTimeout(() => { if (c.isConnected) popShow(pane, i, c); }, POP_MS);
+    });
+    grid.addEventListener("mouseout", e => {
+      const to = e.relatedTarget;
+      if (to && to.closest && (to.closest("#part-pop") || (to.closest(".cell") && grid.contains(to)))) return;
+      popHide(false);
+    });
+    grid.addEventListener("scroll", () => popHide(true));
   }
   function bindDeviceDrop(grid) {
     const plan = e => {
       const c = e.target.closest(".cell");
       if (!c) return null;
       const start = +c.dataset.i, view = devView(S.devTab), d = S.drag;
+      if (d && d.part != null) {                  /* (0.4.0) one part: the same part of that slot */
+        const to = {dev: S.devTab, s: start};
+        return {start, slots: [start], part: true, swap: partPlace(d, to).s >= 0 && !e.altKey, text: partText(d, to, d.part, e)};
+      }
       if (d) {
         if (d.pane === "dev" && d.bank === S.devTab) {
           const ch = FK.planMove(view, d.idx, start, e.altKey, S.emptyOnly);
@@ -662,7 +699,8 @@
       const p = plan(e);
       if (!p) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = S.drag && S.drag.pane === "dev" && S.drag.bank === S.devTab && !e.altKey ? "move" : "copy";
+      e.dataTransfer.dropEffect = p.part ? (p.swap ? "move" : "copy") :
+        S.drag && S.drag.pane === "dev" && S.drag.bank === S.devTab && !e.altKey ? "move" : "copy";
       markTargets(p.slots, p.text);
     });
     grid.addEventListener("dragleave", e => { if (!grid.contains(e.relatedTarget)) markTargets([]); });
@@ -671,7 +709,8 @@
       const p = plan(e), d = S.drag;
       markTargets([]);
       if (!p) return;
-      if (d) {
+      if (d && d.part != null) partDrop(d, {dev: S.devTab, s: p.start}, d.part, e);
+      else if (d) {
         if (d.pane === "dev" && d.bank === S.devTab) dropInto(p.start, "dev", null, d.idx, e.altKey);
         else dropInto(p.start, d.pane, d.slots, d.idx, true);
       } else if (e.dataTransfer.files.length) {
@@ -692,6 +731,14 @@
     };
     pane.addEventListener("dragover", e => {
       const t = slotAt(e);
+      if (t && S.drag.part != null) {             /* (0.4.0) one part into a bank of your own */
+        e.preventDefault();
+        const to = {src: t.s.id, s: t.start};
+        e.dataTransfer.dropEffect = partPlace(S.drag, to).s >= 0 && !e.altKey ? "move" : "copy";
+        markTargets([t.start], partText(S.drag, to, S.drag.part, e), "#src-grid");
+        return;
+      }
+      if (S.drag && S.drag.part != null) return;  /* (a part goes onto a slot, not into the pane as a new bank) */
       if (t) {
         e.preventDefault();
         const same = S.drag.pane === "src" && S.drag.srcId === t.s.id;
@@ -711,7 +758,9 @@
       pane.classList.remove("drop-here");
       markTargets([]);
       const d = S.drag, t = slotAt(e);
+      if (t && d.part != null) { partDrop(d, {src: t.s.id, s: t.start}, d.part, e); S.drag = null; return; }
       if (t) { dropIntoSource(t.s, t.start, d, e.altKey); S.drag = null; return; }
+      if (d && d.part != null) { S.drag = null; return; }
       if (d && d.pane === "dev") {      /* taken from the device into the library */
         const pats = d.idx.map(i => d.slots[i]).filter(Boolean);
         const bd = bankDef(d.bank);
@@ -1095,23 +1144,7 @@
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const put = (np, what) => { const why = putAt(ref, np, what); if (why) say(why, "bad"); };
     box.appendChild(el("span", "lab", "Layers"));
-    const head = el("div", "lay-head");
-    const ms = el("select");
-    ms.setAttribute("aria-label", L.modeLabel);
-    L.modes.forEach((m, k) => ms.add(new Option(m, k)));
-    ms.value = String(L.mode(p));
-    ms.onchange = () => put(L.withMode(p, +ms.value), L.modeLabel + " " + L.modes[+ms.value] + " in " + refWhere(ref));
-    head.append(el("span", "k", L.modeLabel), ms);
-    for (const q of L.params || []) {
-      if (q.show && !q.show(p)) continue;
-      const inp = el("input");
-      inp.type = "number"; inp.min = q.min; inp.max = q.max; inp.value = q.get(p);
-      inp.setAttribute("aria-label", q.label);
-      const shownV = el("span", "v", q.fmt ? q.fmt(q.get(p)) : "");
-      inp.onchange = () => { const v = Math.max(q.min, Math.min(q.max, Math.round(+inp.value || 0))); put(q.set(p, v), q.label + " " + (q.fmt ? q.fmt(v) : v) + " in " + refWhere(ref)); };
-      head.append(el("span", "k", q.label), inp, shownV);
-    }
-    box.appendChild(head);
+    box.appendChild(layerHead(ref, p, put));
     L.names.forEach((nm, k) => {
       const row = el("div", "lay" + (L.heard && !L.heard(p, k) ? " silent" : ""));
       row.append(el("span", "k", nm), el("span", "nm", L.nameOf(p, k)));
@@ -1121,15 +1154,16 @@
       play.onclick = () => audition(L.solo(p, k));
       row.appendChild(play);
       row.ondragover = e => { if (!S.drag) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; row.classList.add("over");
-        say("Drop: " + nm + " takes the patch's " + L.names[e.altKey ? 1 : 0] + (e.altKey ? "" : " (hold Alt for its " + L.names[1] + ")")); };
+        say(S.drag.part != null ? "Drop: " + nm + " takes the " + L.names[S.drag.part] + " you are dragging" :
+          "Drop: " + nm + " takes the patch's " + L.names[e.altKey ? 1 : 0] + (e.altKey ? "" : " (hold Alt for its " + L.names[1] + ")")); };
       row.ondragleave = () => row.classList.remove("over");
       row.ondrop = e => {
         e.preventDefault(); e.stopPropagation(); row.classList.remove("over");
         const d = S.drag, from = d && d.slots[d.idx[0]];
         S.drag = null;
         if (!from) return;
-        const fk = e.altKey ? 1 : 0;
-        put(L.take(p, k, from, fk), nm + " of " + refWhere(ref) + " from " + A.nameOf(from) + (fk ? " (its " + L.names[1] + ")" : "") +
+        const fk = d.part != null ? d.part : e.altKey ? 1 : 0;   /* (0.4.0) a part dragged: that part */
+        put(L.take(p, k, from, fk, {fx: e.shiftKey}), nm + " of " + refWhere(ref) + " from " + A.nameOf(from) + (fk ? " (its " + L.names[1] + ")" : "") +
           (L.heard && !L.heard(p, k) ? " · " + nm + " is heard in " + L.modes.filter((_, m) => m).join(" or ") : ""));
       };
       box.appendChild(row);
@@ -1141,6 +1175,203 @@
     b2.onclick = () => put(L.copy(p, 0, 1), "Copied " + L.names[0] + " to " + L.names[1] + " in " + refWhere(ref));
     bar.append(b1, b2);
     box.appendChild(bar);
+  }
+  /* the key mode (and what goes with it: M-vance's SPLIT point) of the patch in ref, as controls; every change goes
+   * through put (putAt: pending on the device until Send, undoable). The details panel and the PARTS strip's TARGET */
+  function layerHead(ref, p, put) {
+    const head = mk("div", "lay-head"), ms = mk("select");
+    ms.setAttribute("aria-label", L.modeLabel);
+    L.modes.forEach((m, k) => ms.add(new Option(m, k)));
+    ms.value = String(L.mode(p));
+    ms.onchange = () => put(L.withMode(p, +ms.value), L.modeLabel + " " + L.modes[+ms.value] + " in " + refWhere(ref));
+    head.append(mk("span", "k", L.modeLabel), ms);
+    for (const q of L.params || []) {
+      if (q.show && !q.show(p)) continue;
+      const inp = mk("input");
+      inp.type = "number"; inp.min = q.min; inp.max = q.max; inp.value = q.get(p);
+      inp.setAttribute("aria-label", q.label);
+      const shownV = mk("span", "v", q.fmt ? q.fmt(q.get(p)) : "");
+      inp.onchange = () => { const v = Math.max(q.min, Math.min(q.max, Math.round(+inp.value || 0))); put(q.set(p, v), q.label + " " + (q.fmt ? q.fmt(v) : v) + " in " + refWhere(ref)); };
+      head.append(mk("span", "k", q.label), inp, shownV);
+    }
+    return head;
+  }
+  function mk(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+  /* ---- (0.4.0) parts. A patch made of parts (A.layers: M-vance's UPPER / LOWER) gives one part to another slot
+   * three ways, each an ordinary change (pending on the device until Send, undoable, refused on a built-in bank):
+   *   hover a slot: its parts in a popover (#part-pop), each draggable onto a slot (that slot's same part) or a tile
+   *   the PARTS strip (#parts) between the banks: SOURCE, the patch last clicked in the bank above; TARGET, the slot
+   *     last clicked on the device; a tile per part (▶ hears it alone): drag tile onto tile, or an arrow button
+   *   a part dropped on another slot of its own bank swaps with that slot's part; Alt copies. Shift: the patch-wide
+   *     effects go too (take's 5th argument {fx}; an adapter with none ignores it; L.fxLabel names them)
+   * A part drag is S.drag with part: k, the part of idx[0] being dragged. */
+  const POP_MS = 350;                 /* hover this long before the popover shows */
+  let popT = 0;
+  function partDrag(e, from, k) {
+    S.drag = Object.assign({}, from, {part: k});
+    e.dataTransfer.effectAllowed = "copyMove";
+    e.dataTransfer.setData("text/plain", L.nameOf(from.slots[from.idx[0]], k));
+  }
+  /* where a part dropped at `to` ({dev, s} or {src, s}) comes from: its own slot when it is in the same bank (-1: from
+   * another), and that bank as it shows */
+  function partPlace(d, to) {
+    if (to.dev != null) return {view: devView(to.dev), s: d.pane === "dev" && d.bank === to.dev ? d.idx[0] : -1, name: bankDef(to.dev).name};
+    const src = S.sources.find(x => x.id === to.src);
+    return {view: src ? src.slots : [], s: src && d.pane === "src" && d.srcId === src.id ? d.idx[0] : -1, name: src ? src.name : "?", src};
+  }
+  function partText(d, to, k, e) {
+    const pl = partPlace(d, to), from = d.slots[d.idx[0]], swap = pl.s >= 0 && !e.altKey;
+    return (swap ? "Swap " : "Copy ") + L.names[d.part] + " of " + A.nameOf(from) + (swap ? " with " : " to ") + L.names[k] + " of " +
+      pl.name + " " + FK.slotName(to.s) + (swap ? " · Alt copies" : "") +
+      (L.fxLabel ? (e.shiftKey ? " · with its " + L.fxLabel : " · Shift: with its " + L.fxLabel) : "");
+  }
+  function partDrop(d, to, k, e) {
+    const no = refusal(to);
+    if (no) { say(no, "bad"); return; }
+    const pl = partPlace(d, to), from = d.slots[d.idx[0]];
+    const r = FK.planPart(L, pl.view, {s: pl.s, k: d.part, p: from}, {s: to.s, k}, {swap: !e.altKey, fx: e.shiftKey});
+    if (r.why) { say(r.why, "bad"); return; }
+    if (!r.ch.size) return;
+    const swapped = r.ch.size > 1 || (pl.s === to.s && !e.altKey), np = r.ch.get(to.s);
+    const what = (swapped ? "Swapped " : "Copied ") + L.names[d.part] + " of " + A.nameOf(from) + (swapped ? " with " : " to ") +
+      L.names[k] + " of " + pl.name + " " + FK.slotName(to.s) +
+      (L.heard && !L.heard(np, k) ? " · " + L.names[k] + " is not heard in " + L.modes[L.mode(np)] : "");
+    if (to.dev != null) changeDev(to.dev, r.ch, what); else changeSrc(pl.src, r.ch, what);
+  }
+  /* the strip's SOURCE and TARGET follow the clicks: a click in the bank above is the SOURCE, on the device the TARGET */
+  function ptSet(pane, i) {
+    if (!L) return;
+    const p = paneSlots(pane)[i];
+    if (!p) return;
+    if (pane === "dev") { S.pt.dst = {dev: S.devTab, s: i}; return; }
+    const ref = refOf("src", i);
+    S.pt.src = {ref, p, where: ref ? refWhere(ref) : srcSlots().from[i]};
+  }
+  /* SOURCE as it is now (a bank of your own may have changed since the click), and the drag its tiles start */
+  function ptSource() {
+    const o = S.pt.src;
+    if (!o) return null;
+    const p = o.ref ? resolve(o.ref) : o.p;
+    if (!p) return null;
+    const drag = o.ref ? {pane: "src", bank: null, idx: [o.ref.s], slots: S.sources.find(x => x.id === o.ref.src).slots.slice(), srcId: o.ref.src} :
+      {pane: "src", bank: null, idx: [0], slots: [p], srcId: null};
+    return {p, where: o.ref ? refWhere(o.ref) : o.where, drag};
+  }
+  function ptTarget() {
+    const r = S.pt.dst;
+    if (!r) return null;
+    const view = devView(r.dev), p = view[r.s] || null;
+    return p ? {p, ref: r, where: refWhere(r), drag: {pane: "dev", bank: r.dev, idx: [r.s], slots: view.slice(), srcId: null}} : null;
+  }
+  /* one part as a tile: ▶ (heard alone, nothing saved), its name, draggable; a drop target when ref is given */
+  function partTile(o, k, ref, grip) {
+    const nm = L.names[k], silent = L.heard && !L.heard(o.p, k);
+    const t = mk("div", "pt-tile" + (silent ? " silent" : ""));
+    t.draggable = true;
+    t.dataset.k = k;
+    const play = mk("button", "play", "▶");
+    play.type = "button"; play.title = "Hear " + nm + " alone (nothing saved)"; play.setAttribute("aria-label", play.title);
+    play.draggable = false;
+    play.onclick = e => { e.stopPropagation(); audition(L.solo(o.p, k)); };
+    if (grip) t.appendChild(mk("span", "grip", "⠿"));
+    t.append(play, mk("span", "k", nm), mk("span", "nm", L.nameOf(o.p, k)));
+    if (silent) { t.appendChild(mk("span", "info", "not heard")); t.title = nm + " is not heard in " + L.modes[L.mode(o.p)]; }
+    t.addEventListener("dragstart", e => partDrag(e, o.drag, k));
+    t.addEventListener("dragend", () => { S.drag = null; markTargets([]); document.querySelectorAll(".pt-tile.over").forEach(x => x.classList.remove("over")); });
+    if (!ref) return t;
+    /* a part dropped here gives its own part; a whole patch dropped here gives the same part (UPPER onto UPPER) */
+    const asPart = d => d.part != null ? d : Object.assign({}, d, {part: k});
+    t.addEventListener("dragover", e => {
+      if (!S.drag) return;
+      e.preventDefault();
+      const d = asPart(S.drag);
+      e.dataTransfer.dropEffect = partPlace(d, ref).s >= 0 && !e.altKey ? "move" : "copy";
+      t.classList.add("over");
+      say(partText(d, ref, k, e));
+    });
+    t.addEventListener("dragleave", () => t.classList.remove("over"));
+    t.addEventListener("drop", e => {
+      e.preventDefault(); e.stopPropagation();
+      t.classList.remove("over");
+      const d = S.drag;
+      S.drag = null; markTargets([]);
+      if (d) partDrop(asPart(d), ref, k, e);
+    });
+    return t;
+  }
+  function ptBay(box, role, o, ref, hint) {
+    box.replaceChildren();
+    const head = mk("div", "pt-head");
+    head.appendChild(mk("span", "lab", role));
+    box.appendChild(head);
+    if (!o) { box.appendChild(mk("div", "pt-empty", hint)); return; }
+    const name = mk("span", "nm", A.nameOf(o.p));
+    name.title = o.where;
+    head.append(name, mk("span", "where", o.where));
+    if (ref && !refusal(ref)) head.appendChild(layerHead(ref, o.p, (np, what) => { const why = putAt(ref, np, what); if (why) say(why, "bad"); }));
+    L.names.forEach((_, k) => box.appendChild(partTile(o, k, ref, false)));
+  }
+  function renderParts() {
+    const box = $("#parts");
+    box.hidden = !L;
+    if (!L) return;
+    const src = ptSource(), dst = ptTarget();
+    ptBay($("#pt-src"), "Source", src, null, "Click a patch in the bank above");
+    ptBay($("#pt-dst"), "Target", dst, dst && dst.ref, "Click a slot on the " + A.deviceName + " below");
+    const mv = $("#pt-moves"), no = !src || !dst || !!refusal(dst.ref);
+    mv.replaceChildren();
+    L.names.forEach((a, ks) => L.names.forEach((b, kt) => {
+      const btn = mk("button", null, a + " → " + b);
+      btn.type = "button";
+      btn.title = "Source's " + a + " into the target's " + b + (L.fxLabel ? " (Shift: with its " + L.fxLabel + ")" : "");
+      btn.disabled = no;
+      btn.onclick = e => partDrop(Object.assign({}, src.drag, {part: ks}), dst.ref, kt, e);
+      mv.appendChild(btn);
+    }));
+  }
+  /* the popover: a slot's parts, beside it, while the pointer is on the slot or on the popover */
+  function popShow(pane, i, cell) {
+    const p = paneSlots(pane)[i], pop = $("#part-pop");
+    if (!p || S.drag) return;
+    const from = pane === "dev" ? {pane, bank: S.devTab, idx: [i], slots: devView(S.devTab).slice(), srcId: null} :
+      {pane, bank: null, idx: [i], slots: srcSlots().slots.slice(), srcId: S.srcTab !== "all" && S.sources[S.srcTab] ? S.sources[S.srcTab].id : null};
+    const o = {p, drag: from};
+    pop.replaceChildren(mk("div", "h", FK.slotName(i) + " " + A.nameOf(p) + " · " + L.modes[L.mode(p)]));
+    L.names.forEach((_, k) => {
+      const t = partTile(o, k, null, true);
+      t.addEventListener("dragstart", () => pop.classList.add("dragging"));
+      t.addEventListener("dragend", () => { pop.classList.remove("dragging"); popHide(true); });
+      pop.appendChild(t);
+    });
+    pop.appendChild(mk("div", "info", "Drag a part onto a slot or a Target tile"));
+    pop.hidden = false;
+    S.pop = {pane, i};
+    /* beside the slot (the grids fill down their columns: below would cover the next slot), inside the window */
+    const r = cell.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    let x = r.right + 6;
+    if (x + w > innerWidth - 8) x = Math.max(8, r.left - w - 6);
+    pop.style.left = x + "px";
+    pop.style.top = Math.max(8, Math.min(innerHeight - h - 8, r.top - 6)) + "px";
+  }
+  function popHide(now) {
+    clearTimeout(popT);
+    const go = () => {
+      const pop = $("#part-pop");
+      if (pop.classList.contains("dragging")) return;   /* (the part being dragged came from it: its dragend hides it) */
+      pop.hidden = true; pop.classList.remove("dragging"); S.pop = null;
+    };
+    if (now) go(); else popT = setTimeout(go, 220);
+  }
+  function bindParts() {
+    if (!L) return;
+    const pop = $("#part-pop");
+    pop.addEventListener("mouseenter", () => clearTimeout(popT));
+    pop.addEventListener("mouseleave", () => popHide(false));
+    /* any other drag (a strip tile, a slot) hides it at once: it would cover the slots being dropped on */
+    document.addEventListener("dragstart", e => { if (!pop.contains(e.target)) popHide(true); }, true);
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !pop.hidden) popHide(true); });
+    addEventListener("resize", () => popHide(true));
   }
   function tok(n) { return getComputedStyle(document.documentElement).getPropertyValue("--" + n).trim(); }
   function prepCanvas(c) {
@@ -1281,6 +1512,7 @@
       b.onclick = () => { const {ref, p} = shown(); if (p) act.run(p, ref, $("#d-where").textContent); };
       $("#d-play").parentNode.appendChild(b);
     }
+    bindParts();
     bindGrid($("#src-grid"), "src");
     bindGrid($("#dev-grid"), "dev");
     bindDeviceDrop($("#dev-grid"));

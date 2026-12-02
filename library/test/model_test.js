@@ -44,6 +44,33 @@ t("Alt copies: the originals stay", () => {
   const ch = FK.planMove([A, B, null, null], [0, 1], 2, true, false);
   assert.equal(ch.get(2), A); assert.equal(ch.get(3), B); assert.equal(ch.has(0), false);
 });
+/* (0.4.0) part moves, against a pretend adapter: a patch is {a, b} (its two parts' names) */
+const PL = {
+  take: (p, k, from, fk, o) => Object.assign({}, p, {[k ? "b" : "a"]: from[fk ? "b" : "a"]}, o && o.fx ? {fx: from.fx} : {}),
+  swap: p => Object.assign({}, p, {a: p.b, b: p.a}),
+  copy: (p, x, y) => Object.assign({}, p, {[y ? "b" : "a"]: p[x ? "b" : "a"]}),
+};
+t("a part from another bank: the target takes a copy of it, its other part and its effects stay", () => {
+  const v = [{a: "a0", b: "b0", fx: 1}], r = FK.planPart(PL, v, {s: -1, k: 1, p: {a: "x", b: "y", fx: 9}}, {s: 0, k: 0}, {swap: true});
+  assert.equal(r.why, ""); assert.deepEqual(r.ch.get(0), {a: "y", b: "b0", fx: 1}); assert.equal(r.ch.size, 1);
+});
+t("a part inside the bank swaps with the target's; Alt (no swap) copies; fx brings the effects", () => {
+  const v = [{a: "a0", b: "b0", fx: 1}, {a: "a1", b: "b1", fx: 2}];
+  let r = FK.planPart(PL, v, {s: 0, k: 1, p: v[0]}, {s: 1, k: 0}, {swap: true});
+  assert.deepEqual(r.ch.get(1), {a: "b0", b: "b1", fx: 2}); assert.deepEqual(r.ch.get(0), {a: "a0", b: "a1", fx: 1});
+  r = FK.planPart(PL, v, {s: 0, k: 1, p: v[0]}, {s: 1, k: 0}, {swap: false});
+  assert.equal(r.ch.size, 1); assert.deepEqual(r.ch.get(1), {a: "b0", b: "b1", fx: 2});
+  r = FK.planPart(PL, v, {s: 0, k: 0, p: v[0]}, {s: 1, k: 0}, {swap: false, fx: true});
+  assert.deepEqual(r.ch.get(1), {a: "a0", b: "b1", fx: 1});
+});
+t("a part onto its own patch: the other part swaps (Alt copies); onto itself nothing; an empty slot refuses", () => {
+  const v = [{a: "a0", b: "b0"}, null];
+  assert.deepEqual(FK.planPart(PL, v, {s: 0, k: 0, p: v[0]}, {s: 0, k: 1}, {swap: true}).ch.get(0), {a: "b0", b: "a0"});
+  assert.deepEqual(FK.planPart(PL, v, {s: 0, k: 0, p: v[0]}, {s: 0, k: 1}, {swap: false}).ch.get(0), {a: "a0", b: "a0"});
+  assert.equal(FK.planPart(PL, v, {s: 0, k: 1, p: v[0]}, {s: 0, k: 1}, {swap: true}).ch.size, 0);
+  const r = FK.planPart(PL, v, {s: 0, k: 0, p: v[0]}, {s: 1, k: 0}, {swap: true});
+  assert.equal(r.ch.size, 0); assert.match(r.why, /empty/);
+});
 t("pending: a change back to what was read is no change; undo and redo", () => {
   const P = new FK.Pending(), loaded = [A, B, null], same = (x, y) => x === y;
   P.apply(1, new Map([[2, C], [0, D]]), loaded, same);

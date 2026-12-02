@@ -72,6 +72,27 @@
     return ch;
   };
 
+  /* ---- (0.4.0) part moves: one part (layer) of a patch made of parts (A.layers, adapters/README.md) onto one part of
+   * another slot. L: the adapter's layers. view: the bank the target is in, as it shows. from: {s, k, p} (s: its slot
+   * in the same bank, or -1 when it comes from another bank; k: its part; p: its patch). to: {s, k}.
+   * o: {swap, fx}. swap (same bank, no Alt): the two parts change places; else the target takes a copy. fx: the
+   * patch-wide effects go with the part (the adapter decides what that means; take's 5th argument).
+   * Returns {ch: Map slot -> patch, why: "" or the reason nothing changes} */
+  FK.planPart = function (L, view, from, to, o) {
+    const ch = new Map(), opt = {fx: !!(o && o.fx)}, swap = !!(o && o.swap) && from.s >= 0;
+    const tp = view[to.s] || null;
+    if (!tp) return {ch, why: "that slot is empty: drop a whole patch there first"};
+    if (!from.p) return {ch, why: "nothing to take"};
+    if (from.s === to.s && from.s >= 0) {                /* inside one patch: its two parts */
+      if (from.k === to.k) return {ch, why: ""};
+      ch.set(to.s, swap ? L.swap(tp) : L.copy(tp, from.k, to.k));
+      return {ch, why: ""};
+    }
+    ch.set(to.s, L.take(tp, to.k, from.p, from.k, opt));
+    if (swap) ch.set(from.s, L.take(view[from.s], from.k, tp, to.k, opt));
+    return {ch, why: ""};
+  };
+
   /* ---- pending changes on the device's banks, with undo */
   FK.Pending = class {
     constructor() { this.by = new Map(); this.undo = []; this.redo = []; }

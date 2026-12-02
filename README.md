@@ -26,6 +26,19 @@ with fm1-base's sensing (`touch.c`, `sense.c`) unchanged. The firmware's `hal/` 
 (`fm1_input_an.h`, from felucca-bsp). M-Vsynth2 uses it first; M-vance follows. See `firmware/fk_touch/README.md`. Its
 files are MPL-2.0 (each file's header), not this folder's GPL-3.0.
 
+## The library page, 0.4.0 (2 Dec 2026)
+
+One part of a patch made of parts (`adapter.layers`: M-vance's UPPER / LOWER, the JT-8000's A / B) moves on its own
+(JT-8000 `juce-ui/library-ui-proposal-2026-12-02.md`, U2a):
+- **Hover a slot:** its parts in a small popover beside it, each with ▶ and draggable: onto a slot (that slot's same
+  part) or onto a TARGET tile.
+- **PARTS strip** between the banks: SOURCE (the patch last clicked above) and TARGET (the slot last clicked on the
+  device), a tile per part with ▶; drag tile onto tile, or the four arrow buttons (UPPER → UPPER, UPPER → LOWER, …).
+  TARGET's key mode (and split point) sits in its header.
+- **Inside one bank** a part dropped on another slot swaps with that slot's part; Alt copies. Shift: the patch-wide
+  effects go too (`take`'s 5th argument; M-vance has none to move).
+- Each slot's **left edge** shows its key mode. `FK.planPart` (model.js, tested) does the swaps and copies.
+
 ## The library page, 0.3.0 (15 Nov 2026)
 
 - **Save…** on both panes: the bank shown as one file (the adapter's `bankFile`, else a zip). Download is now Save….
