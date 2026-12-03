@@ -26,6 +26,12 @@ with fm1-base's sensing (`touch.c`, `sense.c`) unchanged. The firmware's `hal/` 
 (`fm1_input_an.h`, from felucca-bsp). M-Vsynth2 uses it first; M-vance follows. See `firmware/fk_touch/README.md`. Its
 files are MPL-2.0 (each file's header), not this folder's GPL-3.0.
 
+## The library page, 0.4.1 (2 Dec 2026)
+
+For a page hosted inside a plugin (the JT-8000's LIBRARY view): `adapter.connect()` gives the device link instead of
+Web MIDI, `autoConnect`, `factory()` / `parseFile()` may answer with a Promise (the plugin converts), `topButtons`
+(PANEL). A render while the device is still answering who it is no longer throws.
+
 ## The library page, 0.4.0 (2 Dec 2026)
 
 One part of a patch made of parts (`adapter.layers`: M-vance's UPPER / LOWER, the JT-8000's A / B) moves on its own

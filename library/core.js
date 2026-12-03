@@ -15,7 +15,10 @@
  * 0.4.0 (Kris 2 Dec 2026, JT-8000 juce-ui/library-ui-proposal-2026-12-02.md, U2a): one part of a patch made of parts
  *   moves on its own: hover a slot for its parts (each draggable), the PARTS strip between the banks (SOURCE and
  *   TARGET, a tile per part, drag tile onto tile or the arrow buttons), a part dropped on another slot of the same
- *   bank swaps with that slot's part (Alt copies); each slot's edge shows its key mode. FK.planPart (model.js). */
+ *   bank swaps with that slot's part (Alt copies); each slot's edge shows its key mode. FK.planPart (model.js).
+ * 0.4.1 (2 Dec 2026, JT-8000 library L1): a page hosted by a plugin, not a browser: A.connect() gives the io (the
+ *   plugin's link to the device, no Web MIDI), A.autoConnect connects on start, A.factory() and A.parseFile() may
+ *   answer later (a Promise: the plugin converts), A.topButtons adds buttons at the top (PANEL). */
 (function (G) {
   "use strict";
   const FK = G.FK;
@@ -169,7 +172,7 @@
       list.sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
       const pats = [], names = [];
       for (const x of list) {
-        const ps = A.parseFile(x.name, x.data);
+        const ps = await A.parseFile(x.name, x.data);      /* (0.4.1: may be a Promise) */
         if (!ps || !ps.length) { skipped++; continue; }
         ps.forEach((p, i) => { pats.push(p); names.push(ps.length > 1 ? FK.slotName(i) : x.name); });
       }
@@ -207,7 +210,7 @@
       const pats = [], places = [];
       for (const f of src.files || []) {
         const e = ents.find(x => x.name === f.file);
-        const ps = e && A.parseFile(f.file, e.data);
+        const ps = e && await A.parseFile(f.file, e.data);
         if (ps && ps[0]) { pats.push(ps[0]); places.push(f.slot); }
       }
       const k = addSource(src.name, src.kind || "zip", pats, places, src.group || zipName.replace(/\.zip$/i, ""));
@@ -382,7 +385,7 @@
     const bd = bankDef(S.devTab), view = devView(S.devTab), pm = S.pend.of(S.devTab);
     fillGrid($("#dev-grid"), view, {pane: "dev", dim: false, changed: new Set(pm.keys()), bankName: bd.name});
     const loaded = !!S.banks.get(S.devTab);
-    $("#dev-info").textContent = !S.io ? "not connected" : (S.sandbox ? "SANDBOX · " : S.ident.product + " " + S.ident.version + " · ") +
+    $("#dev-info").textContent = !S.io ? "not connected" : (S.sandbox ? "SANDBOX · " : S.ident ? S.ident.product + " " + S.ident.version + " · " : "asking who it is · ")   /* (0.4.1: a late render while it answers) */ +
       (!loaded ? bd.name + " not read yet" : bd.name + " " + view.filter(Boolean).length + " of " + bd.size + (bd.readOnly ? " · read only" : ""));
     const n = S.pend.total();
     $("#send").textContent = n ? "Send " + n + " change" + (n > 1 ? "s" : "") : "Send";
@@ -788,6 +791,13 @@
   }
   async function connect() {
     if (S.io) { disconnect(); return; }
+    if (A.connect) {                             /* (0.4.1) the host's own link to the device (a plugin), no Web MIDI */
+      let io;
+      try { io = await A.connect(); }
+      catch (e) { say(e.message, "bad"); render(); return; }
+      await attach(io, false, A.deviceName);
+      return;
+    }
     if (!navigator.requestMIDIAccess) { say("This browser has no Web MIDI: use Chrome or Edge, or the Sandbox", "bad"); return; }
     let m;
     try { m = await navigator.requestMIDIAccess({sysex: true}); }
@@ -1426,6 +1436,12 @@
     document.title = A.name + " library";
     $("#app-name").textContent = A.name;
     $("#dev-label").textContent = A.deviceName;
+    for (const t of (A.topButtons || []).slice().reverse()) {   /* (0.4.1) the host's own buttons, after the badge */
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = t.label; if (t.title) b.title = t.title;
+      b.onclick = () => t.run();
+      $("header.top .badge").after(b);
+    }
     const themes = ["sea", "ember", "ice", "orchid", "crt", "paper", "amber"];   /* (amber: M-vance's screen, 0.2.0) */
     const th = $("#theme");
     th.replaceChildren(...themes.map(t => new Option(t.toUpperCase(), t)));
@@ -1551,7 +1567,11 @@
   async function start() {
     init();
     db = await idb();
-    for (const f of A.factory()) addSource(f.name, "factory", f.slots, f.slots.map((_, i) => i), "Built in");
+    /* the built-in banks: now, or when the host has made them (0.4.1: a Promise) */
+    const addFactory = list => { for (const f of list || []) addSource(f.name, "factory", f.slots, f.slots.map((_, i) => i), "Built in"); render(); };
+    const fac = A.factory();
+    if (fac && typeof fac.then === "function") fac.then(addFactory, e => say("Built-in banks: " + e.message, "bad"));
+    else for (const f of fac || []) addSource(f.name, "factory", f.slots, f.slots.map((_, i) => i), "Built in");
     const idx = await kvGet("srcIndex");
     if (Array.isArray(idx)) {
       const got = await Promise.all(idx.map(id => kvGet("src:" + id)));
@@ -1566,6 +1586,7 @@
     if (dev && typeof dev === "object") for (const k of Object.keys(dev)) S.banks.set(+k, dev[k]);
     say("Open patches above, connect the " + A.deviceName + " (or try the Sandbox), then drag patches down into a bank");
     render();
+    if (A.autoConnect && A.connect) connect();   /* (0.4.1) */
   }
   FK.start = start;
   FK._state = S;                                 /* (for the tests) */
