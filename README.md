@@ -26,6 +26,12 @@ with fm1-base's sensing (`touch.c`, `sense.c`) unchanged. The firmware's `hal/` 
 (`fm1_input_an.h`, from felucca-bsp). M-Vsynth2 uses it first; M-vance follows. See `firmware/fk_touch/README.md`. Its
 files are MPL-2.0 (each file's header), not this folder's GPL-3.0.
 
+## A Dinghy app on fm1-base, firmware/fk_base (0.5.0, 30 Dec 2026)
+
+A drop-in module that takes `platform.c`'s place when a firmware is built on fm1-base: the same names, on fm1-base's
+`plat.h`. The app keeps one source and its Dinghy build, and saved banks are read by both. M-Vsynth2 uses it first;
+M-vance follows. See `firmware/fk_base/README.md`. GPL-3.0-only, as this folder.
+
 ## The library page, 0.4.1 (2 Dec 2026)
 
 For a page hosted inside a plugin (the JT-8000's LIBRARY view): `adapter.connect()` gives the device link instead of
